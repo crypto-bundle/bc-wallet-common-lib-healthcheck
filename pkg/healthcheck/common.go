@@ -45,10 +45,19 @@ type probeStatesListService interface {
 type probeStatesService interface {
 	SetStateMessage(name string, mesage string)
 	SetStateError(name string, err error)
+	SetStateValue(name string, value any) error
 
 	GetStatus() *ProbeUnitStatusReport
 	GetHistory(name string) []*ProbeUnitResult
 	GetHistoryCount(name string) uint
+}
+
+// ProbeStatesUnit exposes state-mutation methods for external callers (monitoring components).
+// Implementations maintain thread-safe FIFO history per named field.
+type ProbeStatesUnit interface {
+	SetStateMessage(name string, message string)
+	SetStateError(name string, err error)
+	SetStateValue(name string, value any) error
 }
 
 // probeCheckerConfigService exposes basic configuration for individual probe checker units.

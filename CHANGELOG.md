@@ -1,5 +1,14 @@
 # Change Log
 
+## [v0.0.11] - 02.10.2026
+### Added
+* `UnifiedValue` internal type — typed container for base values (string, int/int8–int64, uint/uint8–uint64, float32/float64, error, time.Time) with zap-style per-subtype variants
+* `ProbeStatesUnit.SetStateValue(name string, value any) error` — set arbitrary typed state values without depending on healthcheck internals
+* `MapTo(v any) error` on `unifiedValue` — extract stored value into caller's variable via reflection using `AssignableTo` for interfaces and complex types
+### Changed
+* `ProbeUnitResult` now uses single `Value *unifiedValue` field instead of separate `Message string` and `Code uint16` — breaking JSON change
+* Replaced `easyjson.MarshalToWriter` with standard `encoding/json.NewEncoder` for HTTP responses
+
 ## [v0.0.10] - 29.09.2026
 ### Added
 * 5 separate monitoring checks (startup, readiness, liveness, general health, ping) — each runs independently with its own settings

@@ -41,7 +41,7 @@ Each registration receives a config implementing `probeCheckerConfigService` and
 
 | Category | Methods | Direction |
 |---|---|---|
-| Writes | `SetStateMessage(name, message)`, `SetStateError(name, err)` | ← called by BusinessLogicService |
+| Writes | `SetStateMessage(name, message)`, `SetStateError(name, err)`, `SetStateValue(name, value any) error` | ← called by BusinessLogicService |
 | Reads | `GetStatus()`, `GetState(name)`, `GetStates()`, `GetStatesByNames(...)` | → called by HTTPCheckerAPI |
 
 It does not know about HTTP. It neither serves requests nor understands business logic.
@@ -128,7 +128,7 @@ NewProbeStateUnit(fields ...string) *ProbeStatesUnit
 ```
 
 **Methods:**
-- `SetStateMessage(name, message string)` — records a successful state with a human-readable message
+- `SetStateValue(name string, value any) error` — stores arbitrary typed values; supported types include string, int/int8–int64, uint/uint8–uint64, float32/float64, error, time.Time
 - `SetStateError(name string, err error)` — records a failed state with an error and extracted code
 - `GetStatus() *ProbeUnitStatusReport` — returns current aggregated status (recalculates health on each call)
 - `GetState(name string) *ProbeUnitResult` — returns a copy of a single unit's result
@@ -153,14 +153,26 @@ Represents one monitored component within a probe.
 
 ```go
 type ProbeUnitResult struct {
-    Name    string `json:"name"`
-    Message string `json:"message"`
-    Code    int    `json:"code"`
+    Name    string         `json:"name"`
+    Value   *unifiedValue  `json:"value,omitempty"`
 }
 ```
 
 - `Clone() *ProbeUnitResult` — returns a shallow copy preserving the internal `err` field
 - `IsHealthy() bool` — returns true when no error occurred
+
+### ProbeUnitResult.Value
+
+Each state entry now uses a typed `unifiedValue` container that stores exactly one value of a base type. The JSON serialization includes `_type` and `_value` discriminants for runtime type reconstruction:
+
+| Type | JSON `_type` | Example `_value` |
+|---|---|---|
+| string | `"string"` | `"healthy"` |
+| int64 | `"int64"` | `42` |
+| float64 | `"float64"` | `95.5` |
+| error | `"error"` | `"connection refused"` |
+| time.Time | `"time"` | `"2025-06-15T10:30:00Z"` |
+
 
 ---
 
@@ -258,17 +270,14 @@ Example response:
 ```json
 {
   "status": "ok",
-  "code": 0,
   "states": {
     "db_primary": {
       "name": "db_primary",
-      "message": "connected",
-      "code": 0
+      "value": { "_type": "string", "_value": "connected" }
     },
     "cache": {
       "name": "cache",
-      "message": "reachable",
-      "code": 0
+      "value": { "_type": "float64", "_value": 95.5 }
     }
   }
 }

@@ -29,23 +29,19 @@ package healthcheck
 
 //go:generate easyjson probe_unit_result.go
 // probeUnitResult records the outcome of a single probe unit's health check.
-// Name identifies the unit; Err is nil when healthy, non-nil otherwise.
 
 // easyjson:json
 type ProbeUnitResult struct {
-	err        error  `json:"-"`
-	Name       string `json:"name"`
-	Message    string `json:"message"`
-	Code       uint16 `json:"code"`
-	isRequired bool   `json:"-"`
+	err        error         `json:"-"`
+	Value      *unifiedValue `json:"value,omitempty"`
+	Name       string        `json:"name"`
+	isRequired bool          `json:"-"`
 }
 
 func (r *ProbeUnitResult) Clone() ProbeUnitResult {
 	return ProbeUnitResult{
-		Name:    r.Name,
-		Message: r.Message,
-		Code:    r.Code,
-
+		Name:       r.Name,
+		Value:      r.Value,
 		err:        r.err,
 		isRequired: r.isRequired,
 	}

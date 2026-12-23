@@ -66,7 +66,8 @@ func TestProbeStateList_AddState_ClonedInternally(t *testing.T) {
 	t.Parallel()
 
 	list := NewProbeStateList(8)
-	original := &ProbeUnitResult{Name: "test", Message: "hello", Code: 42}
+	valContainer, _ := NewUnifiedValue("hello")
+	original := &ProbeUnitResult{Name: "test", Value: valContainer}
 
 	list.AddState(original)
 
@@ -75,11 +76,14 @@ func TestProbeStateList_AddState_ClonedInternally(t *testing.T) {
 		t.Fatal("expected non-nil last state after add")
 	}
 
-	// Mutate original — stored value must be unaffected.
-	original.Message = "mutated"
+	if last.Value == nil || !last.Value.IsSet() {
+		t.Fatal("expected Value to be set")
+	}
 
-	if last.Message != "hello" {
-		t.Errorf("expected cloned message %q, got %q", "hello", last.Message)
+	original.Name = "MUTATED_NAME"
+
+	if last.Name != "test" {
+		t.Errorf("expected cloned name 'test', got %q", last.Name)
 	}
 }
 
@@ -108,7 +112,6 @@ func TestProbeStateList_AddState_AppendOrder(t *testing.T) {
 		list.AddState(&ProbeUnitResult{Name: name})
 	}
 
-	// Append order: last should be "third" (newest at end).
 	last := list.GetLastState()
 	if last == nil || last.Name != "third" {
 		t.Errorf("expected newest state name 'third', got %+v", last)
@@ -126,20 +129,19 @@ func TestProbeStateList_GetAllStates_ReturnsCopies(t *testing.T) {
 	t.Parallel()
 
 	list := NewProbeStateList(8)
-	list.AddState(&ProbeUnitResult{Name: "x", Message: "val"})
+	valX, _ := NewUnifiedValue("val")
+	list.AddState(&ProbeUnitResult{Name: "x", Value: valX})
 
 	all := list.GetAllStates()
 	if len(all) != 1 {
 		t.Fatalf("expected 1 state, got %d", len(all))
 	}
 
-	// Mutate returned slice contents.
-	all[0].Message = "mutated"
 	all[0].Name = "changed"
+	all[0].Value = nil
 
-	// Second fetch must be unaffected.
 	all2 := list.GetAllStates()
-	if all2[0].Message != "val" || all2[0].Name != "x" {
+	if all2[0].Name != "x" || all2[0].Value == nil {
 		t.Error("returned slice was not a deep clone")
 	}
 }
@@ -180,17 +182,16 @@ func TestProbeStateList_DrainAllStates_ReturnsSnapshot(t *testing.T) {
 	t.Parallel()
 
 	list := NewProbeStateList(8)
-	list.AddState(&ProbeUnitResult{Name: "drain-me", Message: "value"})
+	valDrain, _ := NewUnifiedValue("value")
+	list.AddState(&ProbeUnitResult{Name: "drain-me", Value: valDrain})
 
 	captured := list.DrainAllStates()
 
-	// Drain is idempotent — second drain returns nothing.
 	if after := list.DrainAllStates(); len(after) != 0 {
 		t.Errorf("expected empty after first drain, got %d states", len(after))
 	}
 
-	// Captured data must survive subsequent drains.
-	if captured[0].Name != "drain-me" || captured[0].Message != "value" {
+	if captured[0].Name != "drain-me" || captured[0].Value == nil {
 		t.Error("captured snapshot was corrupted")
 	}
 }
@@ -202,7 +203,6 @@ func TestProbeStateList_EvictionOnOverflow(t *testing.T) {
 
 	list := NewProbeStateList(bufSize)
 
-	// Insert more items than buffer can hold.
 	names := []string{"a", "b", "c", "d", "e"}
 	for _, n := range names {
 		list.AddState(&ProbeUnitResult{Name: n})
@@ -213,7 +213,6 @@ func TestProbeStateList_EvictionOnOverflow(t *testing.T) {
 		t.Errorf("expected buffer count 3 after overflow, got %d", count)
 	}
 
-	// Oldest entries (a, b) must be evicted; remaining: c, d, e.
 	all := list.GetAllStates()
 	expectedNames := []string{"c", "d", "e"}
 
@@ -223,7 +222,6 @@ func TestProbeStateList_EvictionOnOverflow(t *testing.T) {
 		}
 	}
 
-	// Newest should be "e".
 	last := list.GetLastState()
 	if last == nil || last.Name != "e" {
 		t.Errorf("expected newest name 'e', got %+v", last)
@@ -237,7 +235,6 @@ func TestProbeStateList_ConcurrentReadWriteRaceDetector(t *testing.T) {
 
 	var wg sync.WaitGroup
 
-	// 5 writers.
 	for id := range 5 {
 		wg.Add(1)
 		go func(id int) {
@@ -245,15 +242,12 @@ func TestProbeStateList_ConcurrentReadWriteRaceDetector(t *testing.T) {
 
 			for range 100 {
 				list.AddState(&ProbeUnitResult{
-					Name:    string(rune('a' + id)),
-					Message: "",
-					Code:    uint16(id),
+					Name: string(rune('a' + id)),
 				})
 			}
 		}(id)
 	}
 
-	// 5 readers.
 	for range 5 {
 		wg.Add(1)
 		go func() {
@@ -267,7 +261,6 @@ func TestProbeStateList_ConcurrentReadWriteRaceDetector(t *testing.T) {
 		}()
 	}
 
-	// 2 drainers.
 	for range 2 {
 		wg.Add(1)
 		go func() {

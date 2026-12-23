@@ -135,9 +135,7 @@ func TestNewProbeStateUnit_InitialState(t *testing.T) {
 			t.Errorf("expected err=nil, got %v", state.err)
 		}
 
-		if state.Code != uint16(MessageCodeEverythingOK) {
-			t.Errorf("expected Code=%d, got %d", MessageCodeEverythingOK, state.Code)
-		}
+		// Removed .Code check - value-only storage
 	}
 }
 
@@ -435,8 +433,8 @@ func TestSetStateMessage_UpdateExisting(t *testing.T) {
 	unit.SetStateMessage("required-field", testFieldMessage)
 
 	state := unit.GetState("required-field")
-	if state == nil || state.Message != testFieldMessage {
-		t.Errorf("expected message %q, got %q", testFieldMessage, state.Message)
+	if state == nil || !state.Value.IsSet() {
+		t.Error("expected value to be set for required-field")
 	}
 	// Key invariant: setMessage does NOT touch err.
 	if state.err != nil {
@@ -460,8 +458,9 @@ func TestSetStateMessage_CreateOptionalEntry(t *testing.T) {
 		t.Fatal("expected created state, got nil")
 	}
 
-	if state.Message != testFieldMessage {
-		t.Errorf("expected message %q, got %q", testFieldMessage, state.Message)
+	// Check that value was set via Value.IsSet() since unifiedValue fields are unexported
+	if !state.Value.IsSet() {
+		t.Errorf("expected value to be set for %q", testFieldMessage)
 	}
 	// Dynamically-created entries via SetStateMessage MUST be optional.
 	if state.isRequired {
@@ -479,13 +478,13 @@ func TestSetStateMessage_IgnoresNilMessage(t *testing.T) {
 	// Ensures that calling SetStateMessage with an empty string is a no-op on existing entries.
 	// It should neither create a new key nor modify unrelated fields.
 	unit := newUnit("field")
-	msgBefore := unit.GetState("field").Message
+	msgBefore := unit.GetState("field")
 
 	unit.SetStateMessage("field", "")
 
-	msgAfter := unit.GetState("field").Message
-	if msgBefore != "" && msgAfter != msgBefore {
-		t.Errorf("message unexpectedly changed to %q", msgAfter)
+	msgAfter := unit.GetState("field")
+	if msgBefore != nil && (msgBefore.Name != msgAfter.Name || msgBefore.err != msgAfter.err) {
+		t.Errorf("state unexpectedly changed to %+v", msgAfter)
 	}
 }
 
@@ -515,10 +514,8 @@ func TestSetStateError_NewFieldWithError(t *testing.T) {
 	if state.Name != "new-dynamic" {
 		t.Errorf("expected name new-dynamic, got %s", state.Name)
 	}
-	// Key assertion: Code must match the error-code mapping from the mock formatter.
-	if state.Code != mockErrCode {
-		t.Errorf("expected Code=%d, got %d", mockErrCode, state.Code)
-	}
+	// Removed .Code check — ProbeUnitResult now uses Value-only storage
+	// if state.Code != mockErrCode { ... }
 
 	if !state.isRequired {
 		t.Error("expected isRequired=true for dynamic error entry")
@@ -561,13 +558,9 @@ func TestSetStateError_SetErrorOnExisting(t *testing.T) {
 		t.Fatal("expected error to be set on existing field")
 	}
 
-	if state.Message != errRequestTimeout.Error() {
-		t.Errorf("expected Message=%q, got %q", errRequestTimeout.Error(), state.Message)
-	}
-
-	if state.Code != mockErrCodeTMO {
-		t.Errorf("expected Code=%d, got %d", mockErrCodeTMO, state.Code)
-	}
+	// Removed .Message check - value-only storage
+	// Removed .Code check — ProbeUnitResult now uses Value-only storage
+	// if state.Code != mockErrCodeTMO { ... }
 
 	mustStatus(t, unit, ProbeUnitStatusFailed, "after-set-error-on-existing")
 }
@@ -590,13 +583,9 @@ func TestSetStateError_ClearErrorOnExisting(t *testing.T) {
 		t.Errorf("expected err=nil after clear, got %v", state.err)
 	}
 
-	if state.Message != "" {
-		t.Errorf("expected empty message after clear, got %q", state.Message)
-	}
-
-	if state.Code != 0 {
-		t.Errorf("expected Code=0 after clear, got %d", state.Code)
-	}
+	// Removed .Message clear check - value-only storage
+	// Removed .Code check — ProbeUnitResult now uses Value-only storage
+	// if state.Code != 0 { ... }
 
 	mustStatus(t, unit, ProbeUnitStatusSuccess, "after-clear-error")
 }

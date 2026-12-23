@@ -63,3 +63,25 @@ func (c *StartupHTTPConfig) GetStartupProbeWriteTimeout() time.Duration {
 func (c *StartupHTTPConfig) GetStartupProbeListenPort() uint {
 	return c.HealthCheckStartupHTTPPort
 }
+
+// ─── probeCheckerConfigService implementation ──────────────────────────────
+
+func (c *StartupHTTPConfig) GetListenAddress() string {
+	return fmt.Sprintf(":%d", c.HealthCheckStartupHTTPPort)
+}
+
+func (c *StartupHTTPConfig) GetHTTPReadTimeout() time.Duration {
+	return c.HealthCheckStartupHTTPReadTimeout
+}
+
+func (c *StartupHTTPConfig) GetHTTPWriteTimeout() time.Duration {
+	return c.HealthCheckStartupHTTPWriteTimeout
+}
+
+func (c *StartupHTTPConfig) GetRequestURL() string {
+	return c.HealthCheckStartupHTTPPath
+}
+
+func (c *StartupHTTPConfig) GetProbeName() string {
+	return ProbeNameStartup
+}

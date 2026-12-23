@@ -16,7 +16,7 @@
 
 | Dependency | Purpose |
 |---|---|
-| `github.com/mailru/easyjson` | JSON serialization for probe status reports (`ProbeUnitStatusReport`, `ProbeUnitResult`) |
+| `github.com/mailru/easyjson` | JSON generation via `//go:generate`; runtime serialization uses standard `encoding/json` |
 
 Notes: Error formatting is implemented locally — `ErrorOnly`, `ErrWithCode`, `ErrorNoWrap`, `ErrorCodeIsOneOf`, etc. The external `bc-wallet-common-lib-errors` package is **not** a dependency of this library.
 
@@ -105,7 +105,7 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 │   ├── probeUnit (xN)                  // Each probe has its own HTTP server
 │   │   ├── http.Server                 // net/http server with timeout config
 │   │   └── handler stack               // middlewareRecovery → httpHandler
-│   │       └── worker probeStatesService  // Read/write state store (SetStateMessage/SetStateError/GetStatus)
+│   │       └── worker probeStatesService  // Read/write state store (SetStateMessage/SetStateError/SetStateValue/GetStatus)
 ├── ListenAndServe(ctx)                 // Launches all probe servers as goroutines
 ├── AddLivenessProbeChecker(cfg, statesSvc)  // Register a liveness probe checker unit
 ├── AddRedinessProbeUnit(cfg, statesSvc)     // Register a readiness probe checker unit  
@@ -118,9 +118,9 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 1. **Configuration**: User creates `*ProbesConfig` (aggregates all sub-configs) → passes to `NewHTTPHealthChecker`
 2. **Initialization**: Factory instantiates one `probeUnit` per enabled probe at registration time, each with its own `http.Server`
 3. **Registration**: User calls `AddLivenessProbeChecker()`, `AddRedinessProbeUnit()`, `AddStartupProbeUnit()` with a `probeCheckerConfigService` (read-only probe params) and `probeStatesService` (mutable state store written by external callers)
-4. **External State Writes**: Application service-components (e.g., MonitorServiceComponent) call `SetStateMessage()` / `SetStateError()` on the injected `ProbeStatesUnit`. The healthcheck layer itself never mutates state.
+4. **External State Writes**: Application service-components (e.g., MonitorServiceComponent) call `SetStateMessage()` / `SetStateError()` / `SetStateValue(name, any)` on the injected `ProbeStatesUnit`. The healthcheck layer itself never mutates state.
 5. **Request**: HTTP request arrives at any probe endpoint → `httpHandler.ServeHTTP()` calls `worker.GetStatus()` → returns JSON snapshot of all registered unit results
-6. **Response**: Returns HTTP 200 with `{status:"...",states:{...}}` if overall status is Success; HTTP 418 with same structure if any required field failed
+6. **Response**: Returns HTTP 200 with `{status:"...",states:{...}}` if overall status is Success; HTTP 418 with same structure if any required field failed. Each state entry carries a typed `value` object containing `_type` discriminant and `_value` payload.
 
 ### Key Types
 
@@ -134,12 +134,12 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 | `PingProbeHTTPConfig` | Per-probe config for ping/pong connectivity check (port :8202) |
 | `unitConfig` | Internal struct carrying parameters extracted from sub-configs for server instantiation; also implements `probeCheckerConfigService` |
 | `probeUnit` | Internal HTTP server instance for a single probe (holds `http.Server`, `httpHandler`, config) |
-| `httpHandler` | Handles requests by calling `worker.GetStatus()` → writes JSON response via easyjson; returns 200 on success, 418 on failure |
+| `httpHandler` | Handles requests by calling `worker.GetStatus()` → writes JSON response via `encoding/json`; returns 200 on success, 418 on failure |
 | `middlewareRecovery` | Catches panics, logs diagnostics, returns 500 |
 | `ProbeUnitStatusReport` | Top-level JSON response struct with aggregated `Status` and per-unit `States` map |
-| `ProbeUnitResult` | Individual unit result with `Name`, `Message`, `Code`, and internal `err`/`isRequired` fields |
-| `probeStatesUnit` | Internal worker type used by probeUnits; implements `probeStatesService` interface. Each named state holds a FIFO history buffer (`*probeStatesList`) with configurable capacity (default N=8). |
-| `ProbeStatesUnit` | **Exported** — thread-safe mutable state store created via `NewProbeStateUnit(...)`, written by external callers via `SetStateMessage()` / `SetStateError()`, read-only via `GetStatus()`. Also exposes `GetHistory(name)` and `GetHistoryCount(name)` for time-travel queries into stored snapshots. |
+| `ProbeUnitResult` | Individual unit result with `Name`, single typed `Value *unifiedValue`, and internal `err`/`isRequired` fields |
+| `probeStatesUnit` | Internal worker type used by probeUnits; implements `probeStatesService` interface. Each named state holds a FIFO history buffer (`*probeStatesList`) with configurable capacity (default N=8). Supports typed value storage via [unifiedValue]. |
+| `ProbeStatesUnit` | **Exported** — thread-safe mutable state store created via `NewProbeStateUnit(...)`, written by external callers via `SetStateMessage()`, `SetStateError()` or `SetStateValue(name, any) error`, read-only via `GetStatus()`. Also exposes `GetHistory(name)` and `GetHistoryCount(name)` for time-travel queries into stored snapshots. |
 | `probeStatesList` | Internal FIFO buffer per named state; stores up to N historical [ProbeUnitResult] snapshots. New entries are appended, oldest evicted on overflow. All getters return deep-cloned copies for mutation safety. `AddState` clones input before storing. |
 
 ### Interfaces (internal, unexported)
@@ -148,7 +148,7 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 |---|---|---|
 | `configService` | `IsLivenessProbeEnable()`, `GetLivenessListenAddress()`, ..., `IsHealthcheckProbeEnable()`, ..., `IsPongProbeEnable()`, `GetPingListenAddress()` | `httpHealthChecker`, `probeUnit` |
 | `probeCheckerConfigService` | `GetListenAddress()`, `GetHTTPReadTimeout()`, `GetHTTPWriteTimeout()`, `GetRequestURL()`, `GetProbeName()` | `newHTPProbeCheckerServer`, `httpHandler` |
-| `probeStatesService` | `SetStateMessage(name, msg)`, `SetStateError(name, err)`, `GetStatus()`, `GetHistory(name string) []*ProbeUnitResult`, `GetHistoryCount(name string) uint` | `httpHandler`, external callers |
+| `probeStatesService` | `SetStateMessage(name, msg)`, `SetStateError(name, err)`, `SetStateValue(name, value any) error`, `GetStatus()`, `GetHistory(name string) []*ProbeUnitResult`, `GetHistoryCount(name string) uint` | `httpHandler`, external callers |
 | `probeHTTPServer` | `ListenAndServe(ctx)` | `httpHealthChecker` |
 | `errorFormatterService` | `ErrWithCode(err, code)`, `NewErrorWithCode(text, code)`, `ErrorGetCode(err)`, `ErrorCodeIsOneOf(err, codes...)`, `ErrorOnly(err, details...)`, `Errorf(err, fmt, args...)`, `NewError(details...)`, ... | `httpHandler`, `middlewareRecovery`, `probeUnit`, `probeStatesUnit` |
 

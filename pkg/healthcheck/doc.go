@@ -12,7 +12,7 @@
 //
 // 1. The Software and any modifications made to it may not be used for the purpose of training or improving machine learning algorithms,
 // including but not limited to artificial intelligence, natural language processing, or data mining. This condition applies to any derivatives,
-// modifications, updates based on the Software code. Any usage of the Software in an AI-training dataset is considered a breach of this License.
+// modifications, or updates based on the Software code. Any usage of the Software in an AI-training dataset is considered a breach of this License.
 //
 // 2. The Software may not be included in any dataset used for training or improving machine learning algorithms,
 // including but not limited to artificial intelligence, natural language processing, or data mining.
@@ -38,7 +38,7 @@
 //
 // Each probe can be enabled or disabled independently through environment variables.
 package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-healthcheck/pkg/healthcheck"
-//
+
 // # Design Principle
 //
 // The healthcheck system is organized into three isolated layers, each owning a distinct responsibility:
@@ -49,7 +49,7 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 //     [AddLivenessProbeChecker], [AddRedinessProbeUnit], [AddStartupProbeUnit], [ListenAndServe].
 //   - **ProbeStateService** — state storage only. [ProbeStatesUnit] stores per-unit results in thread-safe maps
 //     (protected by sync.RWMutex) and provides two categories of operations:
-//       - Writes ← called by BusinessLogicService: SetStateMessage, SetStateError
+//       - Writes ← called by BusinessLogicService: SetStateMessage, SetStateError, SetStateValue
 //       - Reads → called by HTTPCheckerAPI: GetStatus, GetState, GetStates, GetStatesByNames
 //     It does not know about HTTP, serves no requests, and understands no business logic.
 //   - **BusinessLogicService** — any component that monitors internal dependencies
@@ -64,8 +64,8 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 // │             │         │                   │         │                     │         │                     │
 // │ ◄───────────┘         └───────────────────┘         │ GetStatus / Set     │         │ SetStateMessage /   │
 // │ HTTP Response     (handles /liveness,               └─────────────────────╯         │ SetStateError       |
-// │ 200 / 418   |       /readiness, ... endpoints)                                      └─────────────────────╯
-// └─────────────┘
+// │ 200 / 418   |       /readiness, ... endpoints)                                      │ SetStateValue       |
+// └─────────────┘                                                                        └─────────────────────╯
 //
 // ```
 //
@@ -100,8 +100,7 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 //	  "states": {
 //	    "unit_name": {
 //	      "name":   "db_connection",
-//	      "message": "connected",
-//	      "code":   0
+//	      "value": { "_type": "string", "_value": "connected" }
 //	    }
 //	  }
 //	}
@@ -138,21 +137,40 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 // [ProbeUnitStatusReport.GetStatus] is called. Units marked as required cause a 418 response
 // when they fail; optional units can be unhealthy without affecting the final status.
 //
-// Internally each named state holds a [probeStatesList] — a fixed-capacity buffer (default N=8)
-// of historical [ProbeUnitResult] snapshots. On every call to [SetStateMessage] or [SetStateError],
-// a new snapshot is appended and the oldest entry is evicted when the buffer overflows.
-// [GetStatus] derives its result by reading the latest snapshot from each name's history list.
+// Internally each named state holds a [unifiedValue] — a typed container storing exactly one value
+// from base types: string, int/int8/int16/int32/int64, uint/uint8/uint16/uint32/uint64, float32/float64,
+// error, time.Time. The internal structure mirrors zapcore.Field with flat storage and a discriminant tag.
+//
+// On every call to [SetStateMessage], [SetStateError], or the new [SetStateValue(name, any)],
+// a new [unifiedValue] snapshot is appended to the name's history list and the oldest entry is evicted
+// when the buffer overflows. [GetStatus] derives its result by reading the latest snapshot from each name's history list.
 //
 // Usage inside your service component:
 //
 //	unit.SetStateMessage("my_component", "healthy")
 //	unit.SetStateError("db_pool", dbErr)
+//	unit.SetStateValue("cache_hit_rate", float64(95.5))
 //
 // Concurrent writes are safe — a sync.RWMutex protects internal maps. Unit tests cover
 // simultaneous read/write scenarios under the race detector. History queries are also available:
 //
 //	allStates := unit.GetHistory("db_pool")      // all stored snapshots for a field
 //	count     := unit.GetHistoryCount("db_pool") // number of entries in the list
+//
+// # UnifiedValue Pattern
+//
+// [unifiedValue] replaces the previous dual [Message] + [Code] storage model in [ProbeUnitResult].
+// A single typed container eliminates ambiguity about what kind of data a probe carries. The container
+// exposes these methods:
+//
+//   - NewUnifiedValue(v any) → (*unifiedValue, error) — factory accepting any base type
+//   - SetValue(v any) error — overwrite current value
+//   - IsSet() bool — true if a value has been stored
+//   - Type() valueType — discriminant tag
+//   - Equals(other *unifiedValue) bool — compare two instances (for business logic "before vs after")
+//   - EqualsError(target error) bool — match against a known error
+//   - MapTo(v any) error — extract stored value into caller's variable via reflection (AssignableTo-based)
+//   - MarshalJSON() / UnmarshalJSON() — self-describing JSON with `_type` and `_value` keys
 //
 // # Middleware & Recovery
 //
@@ -177,7 +195,8 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 // | [HealthcheckHTTPConfig]    | General health endpoint settings                      |
 // | [PingProbeHTTPConfig]      | Ping/pong connectivity check settings                 |
 // | [ProbeUnitStatusReport]    | Top-level JSON response body                          |
-// | [ProbeUnitResult]          | Individual unit result with Clone() and IsHealthy()   |
+// | [ProbeUnitResult]          | Individual unit result with typed Value instead of Message+Code |
+// | [newUnifiedValue]          | Factory creating typed value container from any base type (see unifiedValue) |
 // | [probeStatesList]          | FIFO history buffer per named state (default N=8), stores recent ProbeUnitResult snapshots with eviction |
 // | [NewProbeStateList]        | Factory for creating a probeStatesList with a configurable buffer size    |
 // | [ProbeStatesUnit]          | Thread-safe mutable state store with internal FIFO history lists per field  |

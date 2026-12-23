@@ -28,10 +28,9 @@
 package healthcheck
 
 import (
+	"encoding/json"
 	"log"
 	"net/http"
-
-	"github.com/mailru/easyjson"
 )
 
 // httpHandler aggregates all registered probe units and returns their combined health status as JSON.
@@ -55,8 +54,8 @@ func (h *httpHandler) ServeHTTP(respWriter http.ResponseWriter, httpReq *http.Re
 	respWriter.Header().Add("Content-Type", "application/json")
 	respWriter.WriteHeader(status)
 
-	if _, err := easyjson.MarshalToWriter(respData, respWriter); err != nil {
-		h.l.Printf("marshal response error: %e", err)
+	if err := json.NewEncoder(respWriter).Encode(respData); err != nil {
+		h.l.Printf("marshal response error: %v", err)
 	}
 }
 

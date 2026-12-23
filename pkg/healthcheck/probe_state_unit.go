@@ -39,8 +39,6 @@ var (
 
 var _ probeStatesService = (*probeStatesUnit)(nil)
 
-// probeStatesUnit manages named health-state entries where each entry stores a FIFO history of snapshots
-// via probeStatesList. It provides per-field error tracking, status recalculation, and time-travel queries.
 type probeStatesUnit struct {
 	e             errorFormatterService
 	mu            *sync.RWMutex
@@ -49,8 +47,6 @@ type probeStatesUnit struct {
 	status        probeUnitStatus
 }
 
-// NewProbeStateUnit creates a new probeStatesUnit pre-populated with required state fields.
-// Each field is initialized with a single successful snapshot in its history buffer.
 func NewProbeStateUnit(
 	errFmtSvc errorFormatterService,
 	requiredStateFields ...string,
@@ -59,10 +55,10 @@ func NewProbeStateUnit(
 
 	for _, name := range requiredStateFields {
 		list := NewProbeStateList(defaultStatesListSize)
+
 		list.AddState(&ProbeUnitResult{
 			Name:       name,
-			Message:    "",
-			Code:       uint16(MessageCodeEverythingOK),
+			Value:      nil, // empty initial value
 			err:        nil,
 			isRequired: true,
 		})
@@ -76,14 +72,10 @@ func NewProbeStateUnit(
 
 		status:        ProbeUnitStatusSuccess,
 		mustBeSuccess: requiredStateFields,
-
-		states: statesMap,
+		states:        statesMap,
 	}
 }
 
-// GetStatus returns a snapshot of the probe unit status using the latest state from each
-// named field's history list, along with all tracked latest states. Status is computed
-// locally rather than cached to avoid data races under concurrent readers.
 func (w *probeStatesUnit) GetStatus() *ProbeUnitStatusReport {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -97,7 +89,6 @@ func (w *probeStatesUnit) GetStatus() *ProbeUnitStatusReport {
 	}
 }
 
-// computeStatusLocal derives the overall status from a map of latest states without mutating internal state.
 func (w *probeStatesUnit) computeStatusLocal(states map[string]ProbeUnitResult) probeUnitStatus {
 	for _, r := range states {
 		if r.isRequired && r.err != nil {
@@ -108,7 +99,6 @@ func (w *probeStatesUnit) computeStatusLocal(states map[string]ProbeUnitResult) 
 	return ProbeUnitStatusSuccess
 }
 
-// GetState retrieves the latest snapshot for a named state entry, returning nil if the key does not exist.
 func (w *probeStatesUnit) GetState(name string) *ProbeUnitResult {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -121,7 +111,6 @@ func (w *probeStatesUnit) GetState(name string) *ProbeUnitResult {
 	return value.GetLastState()
 }
 
-// GetStatesByNames returns a map of the latest values for only the requested names, skipping absent keys.
 func (w *probeStatesUnit) GetStatesByNames(names ...string) map[string]ProbeUnitResult {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -145,7 +134,6 @@ func (w *probeStatesUnit) GetStatesByNames(names ...string) map[string]ProbeUnit
 	return res
 }
 
-// GetStates returns a copy of the latest state for every registered field.
 func (w *probeStatesUnit) GetStates() map[string]ProbeUnitResult {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -166,26 +154,28 @@ func (w *probeStatesUnit) getLatestStates() map[string]ProbeUnitResult {
 	return res
 }
 
-// SetStateMessage updates the Message field of an existing entry or creates a new optional one,
-// appending a new snapshot to the name's history list.
 func (w *probeStatesUnit) SetStateMessage(name string, message string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.setSnapshotLocked(name, message, 0, nil, false)
+	w.setSnapshotWithUnifiedValueLocked(name, message, nil, false)
 }
 
-// SetStateError applies the given error to a named entry, creating a new snapshot appended
-// to that name's history list. If err is nil and the name already exists, the error is cleared.
-// If err is nil and the name does not exist, this is a no-op (same as the original behavior).
+func (w *probeStatesUnit) SetStateValue(name string, value any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.setSnapshotWithUnifiedValueLocked(name, value, nil, false)
+
+	return nil
+}
+
 func (w *probeStatesUnit) SetStateError(name string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	switch {
 	case err != nil:
-		// Error present: create/update the entry and append a new snapshot to history.
-		// New entries are always required; existing entries inherit from mustBeSuccess membership.
 		isRequired := false
 		if _, ok := w.states[name]; !ok {
 			isRequired = true
@@ -199,34 +189,27 @@ func (w *probeStatesUnit) SetStateError(name string, err error) {
 			}
 		}
 
-		msg := err.Error()
-		rawCode := w.e.ErrGetCode(err)
-		code := uint16(MessageCodeEverythingOK) //nolint:gosec // rawCode is guaranteed >= 0 here
-		if rawCode > 0 {
-			code = uint16(rawCode)
-		}
-
-		w.setSnapshotLocked(name, msg, code, err, isRequired)
+		w.setSnapshotWithUnifiedValueLocked(name, err.Error(), err, isRequired)
 
 	case containsName(name, w.mustBeSuccess):
-		// Clear error on an existing required field: find it and clear via SetStateMessage (which preserves it if it exists).
 		if _, ok := w.states[name]; ok {
-			w.setSnapshotLocked(name, "", 0, nil, false)
+			w.setSnapshotWithUnifiedValueLocked(name, "", nil, false)
 		}
 
 	default:
-		// Optional unknown name with nil error — no-op, matching original semantics.
 	}
 }
 
-// setSnapshotLocked creates a new ProbeUnitResult snapshot and appends it to the named field's history list.
-// It recalculates overall status after mutation.
-func (w *probeStatesUnit) setSnapshotLocked(name string, message string, code uint16, err error, isRequired bool) {
+func (w *probeStatesUnit) setSnapshotWithUnifiedValueLocked(name string, val any, setErr error, isRequired bool) {
+	valContainer, convErr := NewUnifiedValue(val)
+	if convErr != nil {
+		return
+	}
+
 	snapshot := &ProbeUnitResult{
 		Name:       name,
-		Message:    message,
-		Code:       code,
-		err:        err,
+		Value:      valContainer,
+		err:        setErr,
 		isRequired: isRequired,
 	}
 
@@ -240,7 +223,6 @@ func (w *probeStatesUnit) setSnapshotLocked(name string, message string, code ui
 	w.recalculateStatusLocked()
 }
 
-// GetHistory returns all historical snapshots for a named state field.
 func (w *probeStatesUnit) GetHistory(name string) []*ProbeUnitResult {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -253,7 +235,6 @@ func (w *probeStatesUnit) GetHistory(name string) []*ProbeUnitResult {
 	return value.GetAllStates()
 }
 
-// GetHistoryCount returns the number of stored snapshots for a named state field.
 func (w *probeStatesUnit) GetHistoryCount(name string) uint {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -266,9 +247,6 @@ func (w *probeStatesUnit) GetHistoryCount(name string) uint {
 	return value.GetStatesCount()
 }
 
-// recalculateStatusLocked iterates over all stored probes and sets the unit status to Failed if any
-// required-field's latest snapshot still carries an error; otherwise it resets to Success.
-// Must be called under write lock (mu.Lock).
 func (w *probeStatesUnit) recalculateStatusLocked() {
 	w.status = ProbeUnitStatusSuccess
 
@@ -286,7 +264,6 @@ func (w *probeStatesUnit) recalculateStatusLocked() {
 	}
 }
 
-// containsName checks whether the given name appears in a string slice.
 func containsName(name string, items []string) bool {
 	for _, v := range items {
 		if v == name {
