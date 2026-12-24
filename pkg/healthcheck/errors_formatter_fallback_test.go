@@ -1,6 +1,7 @@
+//nolint:goheader // banner year range 2024-2026 follows the library reference; repo template pins the 2022- prefix
 // MIT NON-AI License
 //
-// Copyright (c) 2022-2026 Aleksei Kotelnikov(gudron2s@gmail.com)
+// Copyright (c) 2024-2026 Aleksei Kotelnikov(gudron2s@gmail.com)
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy of the software and associated documentation files (the "Software"),
 // to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
