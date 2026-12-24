@@ -19,31 +19,50 @@ digraph Architecture {
   ];
 
   server [
-    label="HTTPProbeServer\n/ liveness · /readiness\n  /startup · /health · /ping"
+    label="HTTPProbeServer\n/ liveness · / readiness\n  / startup · / healthcheck · / ping"
     shape=rect
     style="rounded,filled"
     fillcolor="#fef9e7"
     penwidth=2
   ];
 
-  state [
-    label="ProbeStateService\nGetStatus() · SetState*()"
+  handler [
+    label="httpHandler\naggregates []probeStatesService\nAddStatesUnit()"
+    shape=rect
+    style="rounded,filled"
+    fillcolor="#fdf2e9"
+    penwidth=2
+  ];
+
+  unit [
+    label="probeStatesUnit\nregistry: map[name]*StatesPool\nNewProbeStatesUnit() · RegisterStatesPool()"
     shape=rect
     style="rounded,filled"
     fillcolor="#e8f8f5"
     penwidth=2
   ];
 
+  pool [
+    label="states.StatesPool (lib-states)\nstacks of gen.Field values\nPush() · GetTop() · RegisterCallback()"
+    shape=rect
+    style="rounded,filled"
+    fillcolor="#d6eaf8"
+    penwidth=2
+  ];
+
   biz [
-    label="BusinessLogicService\nSetStateMessage()\nSetStateError()"
+    label="BusinessLogicService\nPush(name, gen.String/gen.Err)\npool.RegisterCallback(name, clb)"
     shape=rect
     style="rounded,filled"
     fillcolor="#f4ecf7"
     penwidth=2
   ];
 
-  client -> server [label="read"];
-  server -> state [label="READ\nGetStatus()"];
-  biz -> state [label="write\nSetState*()", arrowhead="normal", dir="forward"];
+  client -> server [label="HTTP GET"];
+  server -> handler [label="GetStatus()\nall registered units"];
+  handler -> unit [label="GetStatus()"];
+  unit -> pool [label="GetTop(name)"];
+  biz -> pool [label="write\nPush() + callback closures"];
+  server -> client [label="HTTP 200 OK / 500 FAILED\n+ JSON report"];
 
 }

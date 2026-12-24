@@ -16,52 +16,76 @@ package "HealthCheck Data Flow" #EEE8D3 {
 
   actor "HTTPClient" as client <<boundary>>
   participant "HTTPProbeServer" as server <<control>>
-  database "ProbeStateService" as state <<entity>>
+  participant "httpHandler" as handler <<control>>
+  participant "probeStatesUnit" as unit <<entity>>
+  database "states.StatesPool\n(lib-states)" as pool <<entity>>
   actor "BusinessLogicService" as biz <<actor>>
+
+  == Probe Wiring (registration) ==
+
+  note over handler
+    A probe aggregates MULTIPLE states units:
+    Add*Probe*(cfg, units...) or
+    probeUnit.AddStatesUnit(unit)
+    (nil units rejected)
+  end note
+  note over unit
+    probeStatesUnit keeps a registry
+    of named *StatesPool buckets:
+    RegisterStatesPool(name, pool)
+  end note
 
   == Request Path (read) ==
 
-  client -> server : HTTP GET\n/health/{liveness|readiness|\nstartup|health|ping}
+  client -> server : HTTP GET\n/{liveness|readiness|\nstartup|healthcheck|ping}
   note right of client
     Client sends probe request
     to any enabled endpoint
   end note
-  server -> state : GetStatus()
-  note right of state
-    Read-only snapshot of all
-    registered unit results
+  server -> handler : GetStatus()
+  handler -> unit : GetStatus()
+  unit -> pool : GetTop(name)
+  note right of pool
+    Top of the named stack;
+    empty or missing stack → FAILED
   end note
   client <-- server : HTTP 200 OK
   note left of server
-    Returns aggregated status +
-    per-unit states map
+    Returns JSON report
+    {status, probe_name,\n data{bucket:{name,status,values}}}
   end note
-  client <-- server : HTTP 418
+  client <-- server : HTTP 500
   note left of server
-    Any required unit reports
-    failure → probe fails
+    Any bucket FAILED
+    → probe fails (was 418)
   end note
 
   == State Write Path (write) ==
 
-  biz -> state : SetStateMessage(name, msg)
-  note right of state
-    Records a successful probe state
-    with human-readable message
+  biz -> pool : RegisterCallback(name, clb)
+  note right of pool
+    Callback closure is configured
+    by the pool owner BEFORE probe
+    registration; fired on every push
   end note
-  biz -> state : SetStateError(name, err)
-  note right of state
-    Records a failed state with
-    extracted error code
+  biz -> pool : Push(name, gen.String(val))
+  note right of pool
+    Pushed string value →
+    bucket status OK
+  end note
+  biz -> pool : Push(name, gen.Err(err))
+  note right of pool
+    Pushed error value →
+    bucket status FAILED
   end note
 
-  == Shared Instance ==
+  == Units ==
 
-  state : *ProbeStatesUnit\n(sync.RWMutex protected)
-  note bottom of state
-    All components share the same
-    instance — injected at
-    construction time
+  unit : *probeStatesUnit\n(sync.RWMutex protected)
+  note bottom of unit
+    Values live only in lib-states
+    pools; the unit holds references
+    and renders the report
   end note
 
 }
