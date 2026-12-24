@@ -1,5 +1,11 @@
 # Change Log
 
+## [v0.1.1] - 24.12.2026
+### Added
+* Local self-contained `errorFormatterService` implementation (`errFmt`, `codedError`, `defaultErrorsFmtSvc`) — no external formatter library dependency
+### Changed
+* `NewHTTPHealthChecker`, `NewProbeStatesUnit`, `newHTPProbeCheckerServer`, `newHTTPHandler`, `newRecoveryMiddleware`, `newMiddleware` now fall back to the package-level default error formatter (`defaultErrorsFmtSvc`) when a nil formatter is passed; a non-nil formatter keeps priority
+
 ## [v0.1.0] - 24.12.2026
 ### Removed
 * `probe_state_list`, `probe_state_unit`, `unified_value`, `probe_unit_result`, `probe_status` and their public types

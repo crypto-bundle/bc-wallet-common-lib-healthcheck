@@ -53,10 +53,15 @@ type probeStatesUnit struct {
 	mu      sync.RWMutex
 }
 
-// NewProbeStatesUnit creates an empty probe states registry.
+// NewProbeStatesUnit creates an empty probe states registry. When errFmtSvc
+// is nil, the package-level default formatter defaultErrorsFmtSvc is used.
 func NewProbeStatesUnit(
 	errFmtSvc errorFormatterService,
 ) *probeStatesUnit {
+	if errFmtSvc == nil {
+		errFmtSvc = defaultErrorsFmtSvc
+	}
+
 	return &probeStatesUnit{
 		e: errFmtSvc,
 
