@@ -74,28 +74,3 @@ const (
 	// MessageCodeEverythingOK indicates that no errors are present.
 	MessageCodeEverythingOK MessageCode = 0
 )
-
-// probeUnitStatus tracks the overall health status of a probe unit.
-type probeUnitStatus uint8
-
-const (
-	ProbeUnitStatusFailed probeUnitStatus = iota + 1
-	ProbeUnitStatusSuccess
-)
-
-const (
-	ProbeUnitStatusFailedName  = "probe_failed"
-	ProbeUnitStatusSuccessName = "startup_checker_unit"
-	ProbeUnitStatusMissingName = "<nil>"
-)
-
-func (i probeUnitStatus) String() string {
-	switch i {
-	case ProbeUnitStatusFailed:
-		return ProbeUnitStatusFailedName
-	case ProbeUnitStatusSuccess:
-		return ProbeUnitStatusSuccessName
-	default:
-		return ProbeUnitStatusMissingName
-	}
-}

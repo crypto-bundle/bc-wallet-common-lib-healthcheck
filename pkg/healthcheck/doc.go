@@ -44,33 +44,40 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 // The healthcheck system is organized into three isolated layers, each owning a distinct responsibility:
 //
 //   - **HTTPCheckerAPI** — read-only HTTP layer. Handles incoming requests for all five probes and never
-//     writes state. Every request calls [ProbeStatesUnit.GetStatus()] to read the latest snapshot and returns
-//     an HTTP 200 or 418 response. Public methods are defined on the type returned by [NewHTTPHealthChecker]:
-//     [AddLivenessProbeChecker], [AddRedinessProbeUnit], [AddStartupProbeUnit], [ListenAndServe].
-//   - **ProbeStateService** — state storage only. [ProbeStatesUnit] stores per-unit results in thread-safe maps
-//     (protected by sync.RWMutex) and provides two categories of operations:
-//       - Writes ← called by BusinessLogicService: SetStateMessage, SetStateError, SetStateValue
-//       - Reads → called by HTTPCheckerAPI: GetStatus, GetState, GetStates, GetStatesByNames
+//     writes state. Every request polls all states units registered on the probe (in registration order),
+//     merges their bucket reports into one response and returns an HTTP 200 or 500. Public methods are defined
+//     on the type returned by [NewHTTPHealthChecker]: AddLivenessProbeChecker, AddRedinessProbeUnit,
+//     AddStartupProbeUnit, ListenAndServe.
+//   - **ProbeStatesService** — state registry only. A probe keeps a registry of named buckets, where each
+//     bucket is a *states.StatesPool from the bc-wallet-common-lib-states library. A single probe can
+//     aggregate several independent registries. It provides two operations:
+//       - Registration ← called once by BusinessLogicService: RegisterStatesPool
+//       - Reads → called by HTTPCheckerAPI: GetStatus
 //     It does not know about HTTP, serves no requests, and understands no business logic.
 //   - **BusinessLogicService** — any component that monitors internal dependencies
-//     (MonitorServiceComponent, heartbeat handlers) implements this role. It receives a *ProbeStatesUnit
-//     injected at construction time and updates probe statuses through the public write methods above.
+//     (MonitorServiceComponent, heartbeat handlers) implements this role. It owns the StatesPool instances,
+//     pushes state values into them and registers them in a probe states unit through RegisterStatesPool.
+//     The units are attached to a probe either via the variadic statesSvc parameter of the Add*Probe*
+//     methods or via the probeUnit.AddStatesUnit method; both keep the units polled in registration order.
+//     Bucket name collisions across units are resolved last-write-wins. Callback closures are configured by
+//     the pool owner on the pool itself via the public pool.RegisterCallback method before registration —
+//     the probe only reads top-of-stack values.
 //     The healthcheck layer has no knowledge of which specific services exist — it only interacts through
-//     the interfaces documented in HTTPCheckerAPI and ProbeStateService.
+//     the interfaces documented above.
 //
 // ```
-// ┌─────────────┐  read   ┌───────────────────┐  read   ┌─────────────────────┐  write  ┌─────────────────────┐
-// │  HTTPClient │────────▶│   HTTPProbeServer │────────▶│  ProbeStateService  │◀────────│ BusinessLogicService│
-// │             │         │                   │         │                     │         │                     │
-// │ ◄───────────┘         └───────────────────┘         │ GetStatus / Set     │         │ SetStateMessage /   │
-// │ HTTP Response     (handles /liveness,               └─────────────────────╯         │ SetStateError       |
-// │ 200 / 418   |       /readiness, ... endpoints)                                      │ SetStateValue       |
-// └─────────────┘                                                                        └─────────────────────╯
+// ┌─────────────┐  read   ┌───────────────────┐  read   ┌─────────────────────────┐  register  ┌─────────────────────┐
+// │  HTTPClient │────────▶│   HTTPProbeServer │────────▶│    ProbeStatesService   │◀───────────│ BusinessLogicService│
+// │             │         │                   │         │                         │            │                     │
+// │ ◄───────────┘         └───────────────────┘         │ GetStatus / Register    │            │ StatesPool.Push +   │
+// │ HTTP Response     (handles /liveness,               └─────────────────────────╯            │ callback closure    |
+// │ 200 / 500   |       /readiness, ... endpoints)                                              └─────────────────────╯
+// └─────────────┘
 //
 // ```
 //
-// Data flows unidirectionally left-to-right for requests (HTTPClient → HTTPProbeServer → ProbeStateService),
-// and right-to-left for writes (BusinessLogicService → ProbeStateService). Every probe response leaves
+// Data flows unidirectionally left-to-right for requests (HTTPClient → HTTPProbeServer → ProbeStatesService),
+// and right-to-left for registration (BusinessLogicService → ProbeStatesService). Every probe response leaves
 // back to the HTTPClient via the same endpoint the request entered on.
 //
 // This separation keeps the healthcheck library decoupled from business logic.
@@ -78,29 +85,42 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 //
 // # Getting Started
 //
-// Create a config and wire probes into a checker:
+// Create states pools, configure callbacks on them, register the pools in a probe
+// unit and wire probes into a checker:
 //
-//	cfg := healthcheck.NewProbesConfig()
-//	_ = envconfig.Process("", cfg)
+//	dbPool, _ := states.NewStatesPool()
+//	dbPool.RegisterCallback("db", func(field unifields.Unifielder) error {
+//	    // called on every push into the "db" stack; return an error to abort the push
+//	    return nil
+//	})
 //
-//	livenessStates   := healthcheck.NewProbeStateUnit("liveness")
-//	readinessStates  := healthcheck.NewProbeStateUnit("readiness")
-//	startupStates    := healthcheck.NewProbeStateUnit("startup")
+//	probeUnit := healthcheck.NewProbeStatesUnit(errSvc)
+//	_ = probeUnit.RegisterStatesPool("db", dbPool)
 //
 //	checker := healthcheck.NewHTTPHealthChecker(errSvc, log, cfg)
-//	checker.AddLivenessProbeChecker(livenessCfg, livenessStates)
-//	checker.AddRedinessProbeUnit(readinessCfg, readinessStates)
-//	checker.AddStartupProbeUnit(startupCfg, startupStates)
+//	_ = checker.AddLivenessProbeChecker(livenessCfg, probeUnit)
+//	_ = checker.AddRedinessProbeUnit(readinessCfg, probeUnit, anotherUnit) // variadic: several units per probe
+//	_ = checker.AddStartupProbeUnit(startupCfg)                             // no units: empty probe
 //	go checker.ListenAndServe(ctx)
 //
-// When a probe responds, the caller receives [ProbeUnitStatusReport]:
+// Business components push state values into their own pools:
+//
+//	_ = dbPool.Push("db", gen.String("connected"))       // bucket reports OK
+//	_ = dbPool.Push("db", gen.Err(dbErr))                // bucket reports FAILED
+//
+// When a probe responds, the caller receives [probeStatusReport]. The data field is an object
+// keyed by bucket name; a probe without any registered unit reports an empty data object:
 //
 //	{
-//	  "status": "ok",
-//	  "states": {
-//	    "unit_name": {
-//	      "name":   "db_connection",
-//	      "value": { "_type": "string", "_value": "connected" }
+//	  "status": "OK",
+//	  "probe_name": "liveness_checker_unit",
+//	  "data": {
+//	    "db": {
+//	      "name": "db",
+//	      "status": "OK",
+//	      "values": {
+//	        "db": { "field_name": "db", "field_value": "connected", "status": "OK" }
+//	      }
 //	    }
 //	  }
 //	}
@@ -121,56 +141,37 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 //
 // Each probe supports configurable read/write timeouts (defaults 5s read, 10s write).
 //
+// # State Buckets
+//
+// A probe unit maintains a registry of named buckets. Each bucket is registered with
+// [probeStatesUnit.RegisterStatesPool]; the probe only reads the top-of-stack values and never
+// mutates the pools. Callback closures are configured by the pool owner on the pool itself via
+// the public pool.RegisterCallback method, before the pool is handed to the probe. Multiple
+// buckets — including several buckets over the same pool — are registered by repeated calls
+// with different names.
+//
+// [probeStatesUnit.GetStatus] snapshots the registry. For every bucket it reads the top value of
+// the stack with the bucket name:
+//
+//   - no push yet, or the stack is unknown → the bucket is FAILED with an empty field_value;
+//   - the top value marshals to string → the bucket is OK with that string as field_value;
+//   - the top value marshals to error (a gen.Err field pushed by the caller) → the bucket is
+//     FAILED with the error text as field_value;
+//   - any other value violates the string-or-error contract → the bucket is FAILED with an
+//     empty field_value.
+//
+// A bucket always contributes exactly one record in its values map, keyed by the bucket name:
+// the pool has no API to enumerate stacks and unifields.Unifielder values are unnamed. The bucket
+// status equals the status of that single record. The overall probe status is FAILED when at
+// least one bucket of any registered unit is FAILED; a probe without registered units, and an
+// empty registry, both report OK with an empty data object.
+//
 // # Response Semantics
 //
 // All five probes return identical JSON structure; only the HTTP status differs:
 //
-//   - HTTP 200 OK — [ProbeUnitStatusReport.Status] is "ok" (case-insensitive), all required units healthy
-//   - HTTP 418   — any required unit reports failure or unreachable
-//
-// A 418 status makes it easy to distinguish health failures from other server errors
-// in load-balancer dashboards and monitoring tools.
-//
-// # State Management
-//
-// [ProbeStatesUnit] stores per-unit results as FIFO history lists and recalculates overall health whenever
-// [ProbeUnitStatusReport.GetStatus] is called. Units marked as required cause a 418 response
-// when they fail; optional units can be unhealthy without affecting the final status.
-//
-// Internally each named state holds a [unifiedValue] — a typed container storing exactly one value
-// from base types: string, int/int8/int16/int32/int64, uint/uint8/uint16/uint32/uint64, float32/float64,
-// error, time.Time. The internal structure mirrors zapcore.Field with flat storage and a discriminant tag.
-//
-// On every call to [SetStateMessage], [SetStateError], or the new [SetStateValue(name, any)],
-// a new [unifiedValue] snapshot is appended to the name's history list and the oldest entry is evicted
-// when the buffer overflows. [GetStatus] derives its result by reading the latest snapshot from each name's history list.
-//
-// Usage inside your service component:
-//
-//	unit.SetStateMessage("my_component", "healthy")
-//	unit.SetStateError("db_pool", dbErr)
-//	unit.SetStateValue("cache_hit_rate", float64(95.5))
-//
-// Concurrent writes are safe — a sync.RWMutex protects internal maps. Unit tests cover
-// simultaneous read/write scenarios under the race detector. History queries are also available:
-//
-//	allStates := unit.GetHistory("db_pool")      // all stored snapshots for a field
-//	count     := unit.GetHistoryCount("db_pool") // number of entries in the list
-//
-// # UnifiedValue Pattern
-//
-// [unifiedValue] replaces the previous dual [Message] + [Code] storage model in [ProbeUnitResult].
-// A single typed container eliminates ambiguity about what kind of data a probe carries. The container
-// exposes these methods:
-//
-//   - NewUnifiedValue(v any) → (*unifiedValue, error) — factory accepting any base type
-//   - SetValue(v any) error — overwrite current value
-//   - IsSet() bool — true if a value has been stored
-//   - Type() valueType — discriminant tag
-//   - Equals(other *unifiedValue) bool — compare two instances (for business logic "before vs after")
-//   - EqualsError(target error) bool — match against a known error
-//   - MapTo(v any) error — extract stored value into caller's variable via reflection (AssignableTo-based)
-//   - MarshalJSON() / UnmarshalJSON() — self-describing JSON with `_type` and `_value` keys
+//   - HTTP 200 OK — the probe status is "OK", all registered buckets are healthy (or no units are registered)
+//   - HTTP 500 — any registered bucket reports failure
 //
 // # Middleware & Recovery
 //
@@ -183,23 +184,24 @@ package healthcheck // import "github.com/crypto-bundle/bc-wallet-common-lib-hea
 //
 //   - [ErrProbeTypeNotEnabled] — the probe is disabled in configuration
 //   - [ErrProbeAlreadySettled] — a probe for this index is already registered
+//   - [ErrProbeStatesUnitNil] — a nil probe states unit was passed to a probe
+//   - [ErrProbeStateBucketNameEmpty] — the bucket name is empty
+//   - [ErrProbeStateBucketPoolNil] — the bucket pool is nil
+//   - [ErrProbeStateBucketDuplicate] — a bucket with the same name is already registered
 //
 // # Exported Types
 //
-// | Type                       | Role                                                  |
-// |----------------------------|-------------------------------------------------------|
-// | [ProbesConfig]             | Aggregator of all five probe configs, nil-safe        |
-// | [LivenessHTTPConfig]       | Liveness-specific settings (port, path, timeouts)     |
-// | [ReadinessHTTPConfig]      | Readiness-specific settings                           |
-// | [StartupHTTPConfig]        | Startup-specific settings                             |
-// | [HealthcheckHTTPConfig]    | General health endpoint settings                      |
-// | [PingProbeHTTPConfig]      | Ping/pong connectivity check settings                 |
-// | [ProbeUnitStatusReport]    | Top-level JSON response body                          |
-// | [ProbeUnitResult]          | Individual unit result with typed Value instead of Message+Code |
-// | [newUnifiedValue]          | Factory creating typed value container from any base type (see unifiedValue) |
-// | [probeStatesList]          | FIFO history buffer per named state (default N=8), stores recent ProbeUnitResult snapshots with eviction |
-// | [NewProbeStateList]        | Factory for creating a probeStatesList with a configurable buffer size    |
-// | [ProbeStatesUnit]          | Thread-safe mutable state store with internal FIFO history lists per field  |
-// | [NewProbesConfig]          | Factory that initializes all sub-configs with defaults|
-// | [NewHTTPHealthChecker]     | Constructs the coordinator that manages probe servers |
-// | [NewProbeStateUnit]        | Creates a new states container with FIFO history per probe ||
+// | Type                    | Role                                                        |
+// |-------------------------|-------------------------------------------------------------|
+// | [ProbesConfig]          | Aggregator of all five probe configs, nil-safe              |
+// | [LivenessHTTPConfig]    | Liveness-specific settings (port, path, timeouts)           |
+// | [ReadinessHTTPConfig]   | Readiness-specific settings                                 |
+// | [StartupHTTPConfig]     | Startup-specific settings                                   |
+// | [HealthcheckHTTPConfig] | General health endpoint settings                            |
+// | [PingProbeHTTPConfig]   | Ping/pong connectivity check settings                       |
+// | [NewHTTPHealthChecker]  | Constructs the coordinator that manages probe servers       |
+// | [NewProbeStatesUnit]    | Creates a probe states registry over StatesPool buckets     |
+//
+// Units are attached to a probe through the variadic statesSvc parameter of the Add*Probe*
+// methods or through the probeUnit.AddStatesUnit method. A probe may carry no units at all —
+// such a probe responds with an empty data object, status OK and HTTP 200.

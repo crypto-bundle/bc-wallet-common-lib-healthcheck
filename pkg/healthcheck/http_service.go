@@ -69,7 +69,7 @@ func (s *httpHealthChecker) ListenAndServe(ctx context.Context) error {
 
 func (s *httpHealthChecker) AddLivenessProbeChecker(
 	checkerConfigSvc probeCheckerConfigService,
-	probeStatesSvc probeStatesService,
+	statesSvc ...probeStatesService,
 ) error {
 	if !s.cfgSvc.IsLivenessProbeEnable() {
 		return s.e.ErrorOnly(ErrProbeTypeNotEnabled)
@@ -79,14 +79,23 @@ func (s *httpHealthChecker) AddLivenessProbeChecker(
 		return s.e.ErrorOnly(ErrProbeAlreadySettled)
 	}
 
-	s.probes[LivenessProbeIndex] = newHTPProbeCheckerServer(s.e, s.l, checkerConfigSvc, probeStatesSvc)
+	probeUnit := newHTPProbeCheckerServer(s.e, s.l, checkerConfigSvc)
+
+	for _, svc := range statesSvc {
+		err := probeUnit.AddStatesUnit(svc)
+		if err != nil {
+			return s.e.Error(err)
+		}
+	}
+
+	s.probes[LivenessProbeIndex] = probeUnit
 
 	return nil
 }
 
 func (s *httpHealthChecker) AddRedinessProbeUnit(
 	checkerConfigSvc probeCheckerConfigService,
-	probeStatesSvc probeStatesService,
+	statesSvc ...probeStatesService,
 ) error {
 	if !s.cfgSvc.IsReadinessProbeEnable() {
 		return s.e.ErrorOnly(ErrProbeTypeNotEnabled)
@@ -96,14 +105,23 @@ func (s *httpHealthChecker) AddRedinessProbeUnit(
 		return s.e.ErrorOnly(ErrProbeAlreadySettled)
 	}
 
-	s.probes[RedinessProbeIndex] = newHTPProbeCheckerServer(s.e, s.l, checkerConfigSvc, probeStatesSvc)
+	probeUnit := newHTPProbeCheckerServer(s.e, s.l, checkerConfigSvc)
+
+	for _, svc := range statesSvc {
+		err := probeUnit.AddStatesUnit(svc)
+		if err != nil {
+			return s.e.Error(err)
+		}
+	}
+
+	s.probes[RedinessProbeIndex] = probeUnit
 
 	return nil
 }
 
 func (s *httpHealthChecker) AddStartupProbeUnit(
 	checkerConfigSvc probeCheckerConfigService,
-	probeStatesSvc probeStatesService,
+	statesSvc ...probeStatesService,
 ) error {
 	if !s.cfgSvc.IsStartupProbeEnable() {
 		return s.e.ErrorOnly(ErrProbeTypeNotEnabled)
@@ -113,7 +131,16 @@ func (s *httpHealthChecker) AddStartupProbeUnit(
 		return s.e.ErrorOnly(ErrProbeAlreadySettled)
 	}
 
-	s.probes[StartupProbeIndex] = newHTPProbeCheckerServer(s.e, s.l, checkerConfigSvc, probeStatesSvc)
+	probeUnit := newHTPProbeCheckerServer(s.e, s.l, checkerConfigSvc)
+
+	for _, svc := range statesSvc {
+		err := probeUnit.AddStatesUnit(svc)
+		if err != nil {
+			return s.e.Error(err)
+		}
+	}
+
+	s.probes[StartupProbeIndex] = probeUnit
 
 	return nil
 }

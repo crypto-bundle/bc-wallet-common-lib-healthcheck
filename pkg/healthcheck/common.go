@@ -31,33 +31,14 @@ import (
 	"context"
 	"time"
 
-	_ "github.com/mailru/easyjson/gen"
+	states "github.com/crypto-bundle/bc-wallet-common-lib-states/pkg/states"
 )
 
-type probeStatesListService interface {
-	GetLastState() *ProbeUnitResult
-	GetStatesCount() uint
-	GetAllStates() []*ProbeUnitResult
-	DrainAllStates() []*ProbeUnitResult
-	AddState(state *ProbeUnitResult)
-}
-
+// probeStatesService abstracts the probe states registry: named StatesPool buckets
+// with a read-only status report.
 type probeStatesService interface {
-	SetStateMessage(name string, mesage string)
-	SetStateError(name string, err error)
-	SetStateValue(name string, value any) error
-
-	GetStatus() *ProbeUnitStatusReport
-	GetHistory(name string) []*ProbeUnitResult
-	GetHistoryCount(name string) uint
-}
-
-// ProbeStatesUnit exposes state-mutation methods for external callers (monitoring components).
-// Implementations maintain thread-safe FIFO history per named field.
-type ProbeStatesUnit interface {
-	SetStateMessage(name string, message string)
-	SetStateError(name string, err error)
-	SetStateValue(name string, value any) error
+	RegisterStatesPool(name string, pool *states.StatesPool) error
+	GetStatus() *probeStatusReport
 }
 
 // probeCheckerConfigService exposes basic configuration for individual probe checker units.

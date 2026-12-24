@@ -29,26 +29,68 @@ package healthcheck
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
+	"sync"
 )
 
-// httpHandler aggregates all registered probe units and returns their combined health status as JSON.
-type httpHandler struct {
-	l *log.Logger
-	e errorFormatterService
+var ErrProbeStatesUnitNil = errors.New("probe states unit is nil")
 
-	worker probeStatesService
+// httpHandler aggregates all registered probe states units and returns their combined
+// health status as JSON.
+type httpHandler struct {
+	l   *log.Logger
+	e   errorFormatterService
+	cfg probeCheckerConfigService
+
+	workers []probeStatesService
+	mu      sync.RWMutex
 }
 
-// ServeHTTP writes the combined probe status response with HTTP 200 on success or HTTP 418 on failure.
+// addStatesUnit appends a states unit to the handler. Units are polled in registration
+// order when the report is built; a nil unit is rejected.
+func (h *httpHandler) addStatesUnit(svc probeStatesService) error {
+	if svc == nil {
+		return h.e.Error(ErrProbeStatesUnitNil)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.workers = append(h.workers, svc)
+
+	return nil
+}
+
+// ServeHTTP writes the combined probe status response with HTTP 200 when the
+// probe reports OK or HTTP 500 when any bucket of any registered unit is FAILED.
 func (h *httpHandler) ServeHTTP(respWriter http.ResponseWriter, httpReq *http.Request) {
-	respData := h.worker.GetStatus()
+	h.mu.RLock()
+	workers := h.workers
+	h.mu.RUnlock()
+
+	respData := &probeStatusReport{
+		Status:    probeStatusOK,
+		ProbeName: h.cfg.GetProbeName(),
+		Data:      make(map[string]probeBucketReport),
+	}
+
+	for _, worker := range workers {
+		unitReport := worker.GetStatus()
+		if unitReport.Status == probeStatusFailed {
+			respData.Status = probeStatusFailed
+		}
+
+		for bucketName, bucketReport := range unitReport.Data {
+			respData.Data[bucketName] = bucketReport
+		}
+	}
 
 	status := http.StatusOK
 
-	if respData.Status == ProbeUnitStatusFailed {
-		status = http.StatusTeapot
+	if respData.Status == probeStatusFailed {
+		status = http.StatusInternalServerError
 	}
 
 	respWriter.Header().Add("Content-Type", "application/json")
@@ -59,15 +101,18 @@ func (h *httpHandler) ServeHTTP(respWriter http.ResponseWriter, httpReq *http.Re
 	}
 }
 
-// newHTTPHandler creates an httpHandler instance using the provided error formatter, logger, and state unit.
+// newHTTPHandler creates an httpHandler instance using the provided error formatter, logger and probe config.
 func newHTTPHandler(
 	errFmt errorFormatterService,
 	logger *log.Logger,
-	statesUnit probeStatesService,
+	configSvc probeCheckerConfigService,
 ) *httpHandler {
 	return &httpHandler{
-		l:      logger,
-		e:      errFmt,
-		worker: statesUnit,
+		l:   logger,
+		e:   errFmt,
+		cfg: configSvc,
+
+		workers: make([]probeStatesService, 0),
+		mu:      sync.RWMutex{},
 	}
 }

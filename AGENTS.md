@@ -16,9 +16,10 @@
 
 | Dependency | Purpose |
 |---|---|
-| `github.com/mailru/easyjson` | JSON generation via `//go:generate`; runtime serialization uses standard `encoding/json` |
+| `github.com/crypto-bundle/bc-wallet-common-lib-states` | StatesPool registry — named stacks of typed state values pushed by business components |
+| `github.com/crypto-bundle/bc-wallet-common-lib-unifields` | Typed field containers (`gen.String`, `gen.Err`) marshalled through the `Unifielder` interface |
 
-Notes: Error formatting is implemented locally — `ErrorOnly`, `ErrWithCode`, `ErrorNoWrap`, `ErrorCodeIsOneOf`, etc. The external `bc-wallet-common-lib-errors` package is **not** a dependency of this library.
+Notes: Error formatting is implemented locally — `ErrorOnly`, `ErrWithCode`, `ErrorNoWrap`, `ErrorCodeIsOneOf`, etc. The external `bc-wallet-common-lib-errors` package is **not** a dependency of this library. JSON responses are serialised with the standard `encoding/json` package.
 
 ---
 
@@ -38,7 +39,7 @@ Notes: Error formatting is implemented locally — `ErrorOnly`, `ErrWithCode`, `
 - **Configuration**: `envconfig` tags on structs for environment variable injection
 - **Linting**: `golangci-lint` with 80+ linters enabled, configured via `.golangci.yml`
 - **Build tool**: `Makefile` with `lint`, `test`, and `test-docker` targets
-- **JSON**: `github.com/mailru/easyjson` code generation via `//go:generate easyjson` directives
+- **JSON**: standard `encoding/json` for probe responses
 
 ### golangci-lint v2 Config
 
@@ -105,11 +106,11 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 │   ├── probeUnit (xN)                  // Each probe has its own HTTP server
 │   │   ├── http.Server                 // net/http server with timeout config
 │   │   └── handler stack               // middlewareRecovery → httpHandler
-│   │       └── worker probeStatesService  // Read/write state store (SetStateMessage/SetStateError/SetStateValue/GetStatus)
+│   │       └── workers []probeStatesService  // Read-only state registries polled in registration order
 ├── ListenAndServe(ctx)                 // Launches all probe servers as goroutines
-├── AddLivenessProbeChecker(cfg, statesSvc)  // Register a liveness probe checker unit
-├── AddRedinessProbeUnit(cfg, statesSvc)     // Register a readiness probe checker unit  
-├── AddStartupProbeUnit(cfg, statesSvc)      // Register a startup probe checker unit
+├── AddLivenessProbeChecker(cfg, statesSvc...)  // Register a liveness probe checker unit
+├── AddRedinessProbeUnit(cfg, statesSvc...)     // Register a readiness probe checker unit  
+├── AddStartupProbeUnit(cfg, statesSvc...)      // Register a startup probe checker unit
 └── (healthcheck/ping registered internally at newHTTPHealthChecker construction time)  // Routes set up immediately; server started in ListenAndServe if enabled
 ```
 
@@ -117,10 +118,11 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 
 1. **Configuration**: User creates `*ProbesConfig` (aggregates all sub-configs) → passes to `NewHTTPHealthChecker`
 2. **Initialization**: Factory instantiates one `probeUnit` per enabled probe at registration time, each with its own `http.Server`
-3. **Registration**: User calls `AddLivenessProbeChecker()`, `AddRedinessProbeUnit()`, `AddStartupProbeUnit()` with a `probeCheckerConfigService` (read-only probe params) and `probeStatesService` (mutable state store written by external callers)
-4. **External State Writes**: Application service-components (e.g., MonitorServiceComponent) call `SetStateMessage()` / `SetStateError()` / `SetStateValue(name, any)` on the injected `ProbeStatesUnit`. The healthcheck layer itself never mutates state.
-5. **Request**: HTTP request arrives at any probe endpoint → `httpHandler.ServeHTTP()` calls `worker.GetStatus()` → returns JSON snapshot of all registered unit results
-6. **Response**: Returns HTTP 200 with `{status:"...",states:{...}}` if overall status is Success; HTTP 418 with same structure if any required field failed. Each state entry carries a typed `value` object containing `_type` discriminant and `_value` payload.
+3. **Bucket Registration**: User creates `*states.StatesPool` instances, configures callback closures on the pools via the public `pool.RegisterCallback(name, clb)` method, and calls `NewProbeStatesUnit(errFmtSvc)` → `RegisterStatesPool(name, pool)` for every bucket. Registration only validates the input and records the (name, pool) pair — the probe never touches the pools' callbacks.
+4. **Probe Registration**: User calls `AddLivenessProbeChecker()`, `AddRedinessProbeUnit()`, `AddStartupProbeUnit()` with a `probeCheckerConfigService` (read-only probe params) and one or more `probeStatesService` (bucket registries) via the variadic `statesSvc` parameter — or attaches them later through `probeUnit.AddStatesUnit`. A probe may carry zero units.
+5. **External State Writes**: Application service-components (e.g., MonitorServiceComponent) push values into their own pools (`pool.Push(name, gen.String(...))` / `pool.Push(name, gen.Err(...))`). The healthcheck layer itself never mutates state.
+6. **Request**: HTTP request arrives at any probe endpoint → `httpHandler.ServeHTTP()` polls every registered unit via `GetStatus()` (registration order) → merges the bucket reports into one data map keyed by bucket name (collisions resolve last-write-wins) → fills `probe_name` from config → returns JSON snapshot
+7. **Response**: Returns HTTP 200 when the overall status is OK; HTTP 500 when any bucket of any unit is FAILED. Each bucket contributes exactly one values record keyed by the bucket name. A probe without units returns an empty data object, status OK and HTTP 200.
 
 ### Key Types
 
@@ -134,13 +136,12 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 | `PingProbeHTTPConfig` | Per-probe config for ping/pong connectivity check (port :8202) |
 | `unitConfig` | Internal struct carrying parameters extracted from sub-configs for server instantiation; also implements `probeCheckerConfigService` |
 | `probeUnit` | Internal HTTP server instance for a single probe (holds `http.Server`, `httpHandler`, config) |
-| `httpHandler` | Handles requests by calling `worker.GetStatus()` → writes JSON response via `encoding/json`; returns 200 on success, 418 on failure |
+| `httpHandler` | Handles requests by polling all registered `workers` (`GetStatus()`, registration order) and merging bucket reports into a `data` map keyed by bucket name → fills `probe_name` from config → writes JSON response via `encoding/json`; returns 200 on OK, 500 on FAILED; units are appended thread-safely via `addStatesUnit` |
 | `middlewareRecovery` | Catches panics, logs diagnostics, returns 500 |
-| `ProbeUnitStatusReport` | Top-level JSON response struct with aggregated `Status` and per-unit `States` map |
-| `ProbeUnitResult` | Individual unit result with `Name`, single typed `Value *unifiedValue`, and internal `err`/`isRequired` fields |
-| `probeStatesUnit` | Internal worker type used by probeUnits; implements `probeStatesService` interface. Each named state holds a FIFO history buffer (`*probeStatesList`) with configurable capacity (default N=8). Supports typed value storage via [unifiedValue]. |
-| `ProbeStatesUnit` | **Exported** — thread-safe mutable state store created via `NewProbeStateUnit(...)`, written by external callers via `SetStateMessage()`, `SetStateError()` or `SetStateValue(name, any) error`, read-only via `GetStatus()`. Also exposes `GetHistory(name)` and `GetHistoryCount(name)` for time-travel queries into stored snapshots. |
-| `probeStatesList` | Internal FIFO buffer per named state; stores up to N historical [ProbeUnitResult] snapshots. New entries are appended, oldest evicted on overflow. All getters return deep-cloned copies for mutation safety. `AddState` clones input before storing. |
+| `probeStatusReport` | Top-level JSON response struct with `Status`, `ProbeName` and per-bucket `Data` map keyed by bucket name |
+| `probeBucketReport` | Per-bucket JSON entry: `Name`, `Status` and a single-entry `Values` map keyed by the bucket name |
+| `probeValueReport` | Single bucket value entry: `FieldName`, `FieldValue`, `Status` |
+| `probeStatesUnit` | Internal registry of named `*states.StatesPool` buckets; implements `probeStatesService`. Created via `NewProbeStatesUnit(errFmtSvc)`. Thread-safe (`sync.RWMutex`). Reads the top-of-stack value of each bucket and maps it to OK/FAILED per the string-or-error contract. |
 
 ### Interfaces (internal, unexported)
 
@@ -148,7 +149,7 @@ NewHTTPHealthChecker(errFmtSvc, logger, cfgSvc)
 |---|---|---|
 | `configService` | `IsLivenessProbeEnable()`, `GetLivenessListenAddress()`, ..., `IsHealthcheckProbeEnable()`, ..., `IsPongProbeEnable()`, `GetPingListenAddress()` | `httpHealthChecker`, `probeUnit` |
 | `probeCheckerConfigService` | `GetListenAddress()`, `GetHTTPReadTimeout()`, `GetHTTPWriteTimeout()`, `GetRequestURL()`, `GetProbeName()` | `newHTPProbeCheckerServer`, `httpHandler` |
-| `probeStatesService` | `SetStateMessage(name, msg)`, `SetStateError(name, err)`, `SetStateValue(name, value any) error`, `GetStatus()`, `GetHistory(name string) []*ProbeUnitResult`, `GetHistoryCount(name string) uint` | `httpHandler`, external callers |
+| `probeStatesService` | `RegisterStatesPool(name string, pool *states.StatesPool) error`, `GetStatus() *probeStatusReport` | `httpHandler` (as `workers` list), external callers |
 | `probeHTTPServer` | `ListenAndServe(ctx)` | `httpHealthChecker` |
 | `errorFormatterService` | `ErrWithCode(err, code)`, `NewErrorWithCode(text, code)`, `ErrorGetCode(err)`, `ErrorCodeIsOneOf(err, codes...)`, `ErrorOnly(err, details...)`, `Errorf(err, fmt, args...)`, `NewError(details...)`, ... | `httpHandler`, `middlewareRecovery`, `probeUnit`, `probeStatesUnit` |
 
@@ -243,13 +244,12 @@ The aggregator embeds all five sub-configs. Its `configService` methods delegate
 
 ## Testing
 
-- **Coverage**: Unit tests exist for `probeStatesUnit` (thread-safe state management with concurrent readers/writers, error/message lifecycle, status recalculation logic) and `probeStatesList` (FIFO append-evict cycle, deep-clone mutation safety, concurrent access under race detector).
+- **Coverage**: Unit tests exist for `probeStatesUnit` (bucket registration validation, string-or-error status mapping, empty-registry report, concurrent access under race detector).
 - **Expected approach**: Table-driven tests, one table per public function.
 - **Testing targets**:
   - `NewHTTPHealthChecker` — verify correct probe creation/enabling logic
-  - `httpHandler.ServeHTTP` — verify correct status code / JSON aggregation
-  - `probeStatesUnit` — state mutation, FIFO history growth, concurrent access, status recalculation
-  - `probeStatesList` — constructor defaults, add+evict ordering, GetLastState GetAllStates DrainAllStates cloning
+  - `httpHandler.ServeHTTP` — verify correct status code (200/500) / JSON aggregation across multiple units, `data` map keys and `probe_name` injection
+  - `probeStatesUnit` — bucket registration, duplicate/empty/nil validation, GetStatus snapshot over registered buckets
   - `*HTTPConfig.Get*Params()` — verify parameter extraction correctness
   - `middlewareRecovery.ServeHTTP` — verify panic recovery behavior
 
@@ -273,7 +273,6 @@ Before every commit, ensure:
 1. `go build ./...` — clean compilation
 2. `make lint` — no lint warnings
 3. `go vet ./...` — no static analysis issues
-4. `go generate ./...` — regenerate easyjson code if `probe_status.go` or `probe_unit_result.go` changed
 
 ---
 
@@ -330,17 +329,11 @@ Every `.go` file must include the full license header block. Use `copyright.txt.
         ├── http_config_kubernetes_readiness.go # ReadinessHTTPConfig — readiness probe settings
         ├── http_config_ping.go           # PingProbeHTTPConfig — ping/pong connectivity check settings
         ├── http_middleware_recovery.go   # Panic recovery middleware
-        ├── http_probe_handler.go         # httpHandler — request handler (JSON response via easyjson)
+        ├── http_probe_handler.go         # httpHandler — request handler (JSON response via encoding/json, probe_name from config)
         ├── http_probe_server.go          # probeUnit — per-probe HTTP server
         ├── http_service.go               # httpHealthChecker — coordinator (entry point)
-        ├── probe_status.go               # ProbeUnitStatusReport — top-level JSON response, easyjson gen
-        ├── probe_status_easyjson.go      # Auto-generated easyjson marshalling/unmarshalling
-        ├── probe_unit_result.go          # ProbeUnitResult — individual unit result, Clone(), IsHealthy()
-        ├── probe_unit_result_easyjson.go # Auto-generated easyjson marshalling/unmarshalling
-        ├── probe_state_unit.go           # probeStatesUnit — mutable state store with FIFO history per field
-        ├── probe_state_unit_test.go      # Unit tests for probeStatesUnit
-        ├── probe_state_list.go           # probeStatesList — FIFO history buffer (default N=8), clone semantics
-        └── probe_state_list_test.go      # Unit tests for probeStatesList
+        ├── probe_states_unit.go          # probeStatesUnit — registry of named StatesPool buckets (RegisterStatesPool/GetStatus)
+        └── probe_states_report.go        # probeStatusReport/probeBucketReport/probeValueReport — JSON response DTOs
 ```
 
 ---
@@ -352,5 +345,3 @@ Every `.go` file must include the full license header block. Use `copyright.txt.
 | Typo: `Rediness` spelling | `types.go`, `http_config.go`, `http_config_probes.go` | Field/index names use `Rediness*` throughout (e.g., `RedinessProbeIndex`, `RedinessProbeHTTPSrv`, `ProbeNameRediness`). Should be `Readiness`. Not a simple rename due to interface method naming contracts. |
 | Broken constant name | `types.go` | `HealthCheckrobeIndex` (missing 'p') — should be `HealthCheckProbeIndex` |
 | Missing case in `ProbeIndex.String()` | `types.go` | No case for `HealthCheckrobeIndex` or `PingProbeIndex` — falls through to `ProbeNameUnsupported` |
-| Unmatched `ProbeUnitStatusSuccessName` | `types.go` | Set to `"startup_checker_unit"` instead of a meaningful success label |
-| Missing easyjson files | `pkg/healthcheck/` | `*_easyjson.go` files generated via `go generate` — must not be edited manually; regenerate only via `go:generate` directives |
