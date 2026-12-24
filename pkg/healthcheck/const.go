@@ -34,6 +34,11 @@ const (
 	RecoveryErrTag  = "recovery_error"
 	RecoveryTimeTag = "recovery_time"
 
-	AppHealthyMessage   = "Ok"
-	AppUnHealthyMessage = "Failed"
+	AppHealthyMessage   = "OK"
+	AppUnHealthyMessage = "FAILED"
+)
+
+const (
+	probeStatusOK     = "OK"
+	probeStatusFailed = "FAILED"
 )

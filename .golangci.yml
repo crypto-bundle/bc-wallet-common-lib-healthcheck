@@ -179,8 +179,6 @@ linters:
         main:
           allow:
             - $gostd
-            - github.com/mailru/easyjson
-            - github.com/mailru/easyjson/gen
             - github.com/crypto-bundle/
     varnamelen:
       ignore-type-assert-ok: true
@@ -196,6 +194,10 @@ linters:
         - i int
         - j int
         - id int
+    tagliatelle:
+      case:
+        rules:
+          json: snake
     govet:
       enable-all: true
     goheader:

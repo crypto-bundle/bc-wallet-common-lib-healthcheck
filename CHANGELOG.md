@@ -1,5 +1,21 @@
 # Change Log
 
+## [v0.1.0] - 24.12.2026
+### Removed
+* `probe_state_list`, `probe_state_unit`, `unified_value`, `probe_unit_result`, `probe_status` and their public types
+* easyjson dependency (`github.com/mailru/easyjson`, `github.com/josharian/intern`)
+### Added
+* `NewProbeStatesUnit(errFmtSvc)` — probe states registry over named `*states.StatesPool` buckets
+* `RegisterStatesPool(name, pool)` — bucket registration with validation (empty name, nil pool, duplicate name)
+* `probeUnit.AddStatesUnit(statesSvc)` — extra states unit registration on a probe
+* Dependencies: `bc-wallet-common-lib-states` v0.1.3, `bc-wallet-common-lib-unifields` v0.2.2
+### Changed
+* **Breaking:** public API — probe state mutation methods replaced by `StatesPool` buckets; callbacks are configured by the pool owner via `pool.RegisterCallback`
+* **Breaking:** JSON report — `data` is now an object keyed by bucket name (was a list)
+* **Breaking:** HTTP status code — 500 on `FAILED` (was 418)
+* A probe aggregates multiple states units; bucket name collisions resolve last-write-wins
+* `Add*Probe*` methods accept variadic `statesSvc ...probeStatesService`
+
 ## [v0.0.11] - 02.10.2026
 ### Added
 * `UnifiedValue` internal type — typed container for base values (string, int/int8–int64, uint/uint8–uint64, float32/float64, error, time.Time) with zap-style per-subtype variants

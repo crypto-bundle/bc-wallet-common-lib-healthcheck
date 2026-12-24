@@ -75,17 +75,22 @@ func (s *probeUnit) ListenAndServe(ctx context.Context) error {
 	return nil
 }
 
-// newHTPProbeCheckerServer creates a new probeUnit initialized with the provided config, logger, error formatter, and state service.
+// AddStatesUnit registers an additional probe states unit on the probe.
+// Units are polled in registration order when the report is built.
+func (s *probeUnit) AddStatesUnit(statesSvc probeStatesService) error {
+	return s.probeHandler.addStatesUnit(statesSvc)
+}
+
+// newHTPProbeCheckerServer creates a new probeUnit initialized with the provided config, logger and error formatter.
 func newHTPProbeCheckerServer(
 	errFmtSvc errorFormatterService,
 	logger *log.Logger,
 	configSvc probeCheckerConfigService,
-	statesSvc probeStatesService,
 ) *probeUnit {
 	mux := http.NewServeMux()
 
 	httpMiddleware := newMiddleware(errFmtSvc, logger)
-	handler := newHTTPHandler(errFmtSvc, logger, statesSvc)
+	handler := newHTTPHandler(errFmtSvc, logger, configSvc)
 
 	handlerWithMiddleware := httpMiddleware.With(handler).
 		With(newRecoveryMiddleware(errFmtSvc, logger))

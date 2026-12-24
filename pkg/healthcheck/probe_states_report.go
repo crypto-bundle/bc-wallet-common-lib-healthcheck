@@ -27,12 +27,26 @@
 
 package healthcheck
 
-//go:generate easyjson probe_status.go
-// probeResult records the outcome of a single probe unit's health check.
-// Name identifies the unit; Err is nil when healthy, non-nil otherwise.
+// probeStatusReport is the top-level JSON body returned by every probe endpoint.
+// Field order follows the fieldalignment-optimal layout: the data map sits between
+// the two strings so the struct keeps no trailing pointer-free gap.
+type probeStatusReport struct {
+	Status    string                       `json:"status"`
+	Data      map[string]probeBucketReport `json:"data"`
+	ProbeName string                       `json:"probe_name"`
+}
 
-// easyjson:json
-type ProbeUnitStatusReport struct {
-	States map[string]ProbeUnitResult `json:"states,omitempty"`
-	Status probeUnitStatus            `json:"name"`
+// probeBucketReport describes one registered StatesPool bucket. A bucket always
+// holds exactly one values record keyed by the bucket name.
+type probeBucketReport struct {
+	Values map[string]probeValueReport `json:"values"`
+	Name   string                      `json:"name"`
+	Status string                      `json:"status"`
+}
+
+// probeValueReport describes the top-of-stack value of a single bucket.
+type probeValueReport struct {
+	FieldName  string `json:"field_name"`
+	FieldValue string `json:"field_value"`
+	Status     string `json:"status"`
 }
