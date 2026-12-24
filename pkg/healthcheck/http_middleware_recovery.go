@@ -52,11 +52,17 @@ type middlewareRecovery struct {
 	l *log.Logger
 }
 
-// newRecoveryMiddleware creates a new middlewareRecovery instance using the provided error formatter and logger.
+// newRecoveryMiddleware creates a new middlewareRecovery instance using the
+// provided error formatter and logger. When errFmtSvc is nil, the
+// package-level default formatter defaultErrorsFmtSvc is used.
 func newRecoveryMiddleware(
 	errFmtSvc errorFormatterService,
 	logger *log.Logger,
 ) *middlewareRecovery {
+	if errFmtSvc == nil {
+		errFmtSvc = defaultErrorsFmtSvc
+	}
+
 	return &middlewareRecovery{
 		l: logger,
 		e: errFmtSvc,
@@ -98,11 +104,17 @@ func (m *middleware) GetHTTPHandler() http.Handler {
 	return m.httpHandler
 }
 
-// newMiddleware creates a new middleware instance using the provided error formatter and logger.
+// newMiddleware creates a new middleware instance using the provided error
+// formatter and logger. When errFmtSvc is nil, the package-level default
+// formatter defaultErrorsFmtSvc is used.
 func newMiddleware(
 	errFmtSvc errorFormatterService,
 	logger *log.Logger,
 ) *middleware {
+	if errFmtSvc == nil {
+		errFmtSvc = defaultErrorsFmtSvc
+	}
+
 	return &middleware{
 		l:           logger,
 		e:           errFmtSvc,

@@ -101,12 +101,18 @@ func (h *httpHandler) ServeHTTP(respWriter http.ResponseWriter, httpReq *http.Re
 	}
 }
 
-// newHTTPHandler creates an httpHandler instance using the provided error formatter, logger and probe config.
+// newHTTPHandler creates an httpHandler instance using the provided error
+// formatter, logger and probe config. When errFmt is nil, the package-level
+// default formatter defaultErrorsFmtSvc is used.
 func newHTTPHandler(
 	errFmt errorFormatterService,
 	logger *log.Logger,
 	configSvc probeCheckerConfigService,
 ) *httpHandler {
+	if errFmt == nil {
+		errFmt = defaultErrorsFmtSvc
+	}
+
 	return &httpHandler{
 		l:   logger,
 		e:   errFmt,

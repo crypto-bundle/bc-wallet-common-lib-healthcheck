@@ -81,12 +81,18 @@ func (s *probeUnit) AddStatesUnit(statesSvc probeStatesService) error {
 	return s.probeHandler.addStatesUnit(statesSvc)
 }
 
-// newHTPProbeCheckerServer creates a new probeUnit initialized with the provided config, logger and error formatter.
+// newHTPProbeCheckerServer creates a new probeUnit initialized with the
+// provided config, logger and error formatter. When errFmtSvc is nil, the
+// package-level default formatter defaultErrorsFmtSvc is used.
 func newHTPProbeCheckerServer(
 	errFmtSvc errorFormatterService,
 	logger *log.Logger,
 	configSvc probeCheckerConfigService,
 ) *probeUnit {
+	if errFmtSvc == nil {
+		errFmtSvc = defaultErrorsFmtSvc
+	}
+
 	mux := http.NewServeMux()
 
 	httpMiddleware := newMiddleware(errFmtSvc, logger)

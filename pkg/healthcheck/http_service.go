@@ -145,11 +145,18 @@ func (s *httpHealthChecker) AddStartupProbeUnit(
 	return nil
 }
 
+// NewHTTPHealthChecker creates a new HTTP health checker coordinating the
+// configured probes. When errFmtSvc is nil, the package-level default
+// formatter defaultErrorsFmtSvc is used.
 func NewHTTPHealthChecker(
 	errFmtSvc errorFormatterService,
 	logger *log.Logger,
 	cfgSvc configService,
 ) *httpHealthChecker {
+	if errFmtSvc == nil {
+		errFmtSvc = defaultErrorsFmtSvc
+	}
+
 	healthChecker := &httpHealthChecker{
 		l:      logger,
 		e:      errFmtSvc,
